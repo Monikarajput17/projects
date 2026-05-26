@@ -3829,92 +3829,131 @@ export default function Procurement() {
                         placeholder="Any notes about this PO — change reason, supplier follow-up, etc." />
             </div>
 
-            {/* Line items — mam (2026-05-25): "i want edit the po after
-                creation so that after correct".  Editable qty / rate /
-                description / HSN per row.  Locked + grey when bills or
-                delivery notes already reference this PO (would
-                invalidate them).  Live total recalculates as user types. */}
-            {editPoItems.length > 0 && (
-              <div className="border-t pt-3">
-                <div className="flex items-center justify-between mb-2">
-                  <h4 className="text-sm font-semibold">Line Items ({editPoItems.length})</h4>
-                  {editPoLocked && (
-                    <span className="text-[11px] text-red-700 bg-red-50 border border-red-200 rounded px-2 py-0.5">
-                      🔒 LOCKED · {editPoLockReason}
-                    </span>
-                  )}
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="text-xs w-full">
-                    <thead className="bg-gray-50 text-gray-600">
-                      <tr>
-                        <th className="text-left px-2 py-1 w-8">#</th>
-                        <th className="text-left px-2 py-1">Description</th>
-                        <th className="text-left px-2 py-1 w-20">HSN</th>
-                        <th className="text-right px-2 py-1 w-20">Qty</th>
-                        <th className="text-left px-2 py-1 w-16">Unit</th>
-                        <th className="text-right px-2 py-1 w-24">Rate (₹)</th>
-                        <th className="text-right px-2 py-1 w-28">Amount (₹)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {editPoItems.map((it, idx) => {
-                        const amt = (+it.quantity || 0) * (+it.rate || 0);
-                        return (
-                          <tr key={it.id} className="border-b align-top">
-                            <td className="px-2 py-1 text-gray-500">{idx + 1}</td>
-                            <td className="px-2 py-1">
-                              {it.item_code && <div className="text-[9px] font-mono text-gray-400">[{it.item_code}]</div>}
-                              <input className="input text-xs w-full" disabled={editPoLocked}
-                                value={it.description || ''}
-                                onChange={e => setEditPoItems(prev => prev.map((r, i) => i === idx ? { ...r, description: e.target.value } : r))} />
-                            </td>
-                            <td className="px-2 py-1">
-                              <input className="input text-xs w-full" disabled={editPoLocked}
-                                value={it.hsn_code || ''}
-                                onChange={e => setEditPoItems(prev => prev.map((r, i) => i === idx ? { ...r, hsn_code: e.target.value } : r))} />
-                            </td>
-                            <td className="px-2 py-1 text-right">
-                              <NumInput className="input text-xs w-full text-right" disabled={editPoLocked} emitZeroOnEmpty min="0"
-                                value={it.quantity}
-                                onChange={v => setEditPoItems(prev => prev.map((r, i) => i === idx ? { ...r, quantity: v } : r))} />
-                            </td>
-                            <td className="px-2 py-1 text-gray-600">{it.unit || '—'}</td>
-                            <td className="px-2 py-1 text-right">
-                              <NumInput className="input text-xs w-full text-right" disabled={editPoLocked} emitZeroOnEmpty min="0"
-                                value={it.rate}
-                                onChange={v => setEditPoItems(prev => prev.map((r, i) => i === idx ? { ...r, rate: v } : r))} />
-                            </td>
-                            <td className="px-2 py-1 text-right font-semibold whitespace-nowrap">
-                              ₹{amt.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                    <tfoot>
-                      <tr className="bg-blue-50 font-semibold">
-                        <td colSpan="6" className="px-2 py-2 text-right">Sub-total (taxable)</td>
-                        <td className="px-2 py-2 text-right text-blue-700">
-                          ₹{editPoItems.reduce((s, it) => s + (+it.quantity || 0) * (+it.rate || 0), 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
-                        </td>
-                      </tr>
-                      <tr className="bg-blue-50 font-semibold text-blue-800">
-                        <td colSpan="6" className="px-2 py-2 text-right">+ 18% GST · Grand Total</td>
-                        <td className="px-2 py-2 text-right">
-                          ₹{(editPoItems.reduce((s, it) => s + (+it.quantity || 0) * (+it.rate || 0), 0) * 1.18).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
-                        </td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                </div>
-                {!editPoLocked && (
-                  <p className="text-[10px] text-gray-500 mt-1">
-                    Saving will auto-recompute the PO's Total Amount from these line items (× 1.18 GST).
-                  </p>
+            {/* Line items — mam (2026-05-25): "i need po items edit or
+                some time delere".  Editable qty / rate / description /
+                HSN, plus per-row delete (🗑️) and "+ Add Line Item" for
+                fresh rows.  Always visible — empty PO + Add Line Item
+                covers the legacy header-only Tally-uploaded POs.
+                Locked when bills or delivery notes reference the PO. */}
+            <div className="border-t pt-3">
+              <div className="flex items-center justify-between mb-2 flex-wrap gap-2">
+                <h4 className="text-sm font-semibold">Line Items ({editPoItems.length})</h4>
+                {editPoLocked && (
+                  <span className="text-[11px] text-red-700 bg-red-50 border border-red-200 rounded px-2 py-0.5">
+                    🔒 LOCKED · {editPoLockReason}
+                  </span>
                 )}
               </div>
-            )}
+              <div className="overflow-x-auto">
+                <table className="text-xs w-full">
+                  <thead className="bg-gray-50 text-gray-600">
+                    <tr>
+                      <th className="text-left px-2 py-1 w-8">#</th>
+                      <th className="text-left px-2 py-1">Description</th>
+                      <th className="text-left px-2 py-1 w-20">HSN</th>
+                      <th className="text-right px-2 py-1 w-20">Qty</th>
+                      <th className="text-left px-2 py-1 w-16">Unit</th>
+                      <th className="text-right px-2 py-1 w-24">Rate (₹)</th>
+                      <th className="text-right px-2 py-1 w-28">Amount (₹)</th>
+                      <th className="text-center px-2 py-1 w-8"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {editPoItems.length === 0 && (
+                      <tr><td colSpan="8" className="text-center py-4 text-gray-400 italic">No line items yet — click "+ Add Line Item" below to add the first row.</td></tr>
+                    )}
+                    {editPoItems.map((it, idx) => {
+                      const amt = (+it.quantity || 0) * (+it.rate || 0);
+                      const isNew = !it.id;
+                      return (
+                        <tr key={it.id || `new-${idx}`} className={`border-b align-top ${isNew ? 'bg-emerald-50/40' : ''}`}>
+                          <td className="px-2 py-1 text-gray-500">
+                            {idx + 1}
+                            {isNew && <div className="text-[9px] text-emerald-600 font-bold">NEW</div>}
+                          </td>
+                          <td className="px-2 py-1">
+                            {it.item_code && <div className="text-[9px] font-mono text-gray-400">[{it.item_code}]</div>}
+                            <input className="input text-xs w-full" disabled={editPoLocked}
+                              value={it.description || ''}
+                              placeholder="e.g. CPVC PIPE 20mm"
+                              onChange={e => setEditPoItems(prev => prev.map((r, i) => i === idx ? { ...r, description: e.target.value } : r))} />
+                          </td>
+                          <td className="px-2 py-1">
+                            <input className="input text-xs w-full" disabled={editPoLocked}
+                              value={it.hsn_code || ''}
+                              placeholder="HSN"
+                              onChange={e => setEditPoItems(prev => prev.map((r, i) => i === idx ? { ...r, hsn_code: e.target.value } : r))} />
+                          </td>
+                          <td className="px-2 py-1 text-right">
+                            <NumInput className="input text-xs w-full text-right" disabled={editPoLocked} emitZeroOnEmpty min="0"
+                              value={it.quantity}
+                              onChange={v => setEditPoItems(prev => prev.map((r, i) => i === idx ? { ...r, quantity: v } : r))} />
+                          </td>
+                          <td className="px-2 py-1">
+                            <input className="input text-xs w-full" disabled={editPoLocked}
+                              value={it.unit || ''}
+                              placeholder="nos / pcs / mtr"
+                              onChange={e => setEditPoItems(prev => prev.map((r, i) => i === idx ? { ...r, unit: e.target.value } : r))} />
+                          </td>
+                          <td className="px-2 py-1 text-right">
+                            <NumInput className="input text-xs w-full text-right" disabled={editPoLocked} emitZeroOnEmpty min="0"
+                              value={it.rate}
+                              onChange={v => setEditPoItems(prev => prev.map((r, i) => i === idx ? { ...r, rate: v } : r))} />
+                          </td>
+                          <td className="px-2 py-1 text-right font-semibold whitespace-nowrap">
+                            ₹{amt.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="px-2 py-1 text-center">
+                            {/* Delete this line — local-only until Save.  For
+                                existing rows (have id) the server processes
+                                them as a delete; for new rows it's just a
+                                local removal. */}
+                            <button type="button" disabled={editPoLocked}
+                              onClick={() => {
+                                if (!confirm(`Remove line ${idx + 1}${it.description ? ': ' + it.description : ''}?`)) return;
+                                setEditPoItems(prev => prev.filter((_, i) => i !== idx));
+                              }}
+                              className="p-1 text-gray-400 hover:text-red-600 disabled:opacity-30 disabled:cursor-not-allowed"
+                              title="Remove this line item">
+                              <FiTrash2 size={13} />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-blue-50 font-semibold">
+                      <td colSpan="6" className="px-2 py-2 text-right">Sub-total (taxable)</td>
+                      <td colSpan="2" className="px-2 py-2 text-right text-blue-700">
+                        ₹{editPoItems.reduce((s, it) => s + (+it.quantity || 0) * (+it.rate || 0), 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                      </td>
+                    </tr>
+                    <tr className="bg-blue-50 font-semibold text-blue-800">
+                      <td colSpan="6" className="px-2 py-2 text-right">+ 18% GST · Grand Total</td>
+                      <td colSpan="2" className="px-2 py-2 text-right">
+                        ₹{(editPoItems.reduce((s, it) => s + (+it.quantity || 0) * (+it.rate || 0), 0) * 1.18).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+              {!editPoLocked && (
+                <div className="flex items-center justify-between mt-2 flex-wrap gap-2">
+                  <button type="button"
+                    onClick={() => setEditPoItems(prev => [...prev, {
+                      // No id → server treats as INSERT on save
+                      quantity: 0, rate: 0, description: '', hsn_code: '', unit: 'nos',
+                    }])}
+                    className="text-xs px-3 py-1 rounded border border-blue-300 text-blue-700 hover:bg-blue-50 font-medium">
+                    + Add Line Item
+                  </button>
+                  <p className="text-[10px] text-gray-500">
+                    Saving auto-recomputes PO Total = sub-total × 1.18 (GST).
+                  </p>
+                </div>
+              )}
+            </div>
 
             <div className="flex justify-end gap-3 pt-2 border-t">
               <button type="button" onClick={() => { setEditPo(null); setEditPoForm({}); setEditPoItems([]); }} className="btn btn-secondary">Cancel</button>

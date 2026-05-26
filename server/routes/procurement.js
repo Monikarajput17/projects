@@ -1548,13 +1548,18 @@ router.put('/vendor-po/:id', (req, res) => {
     set('vendor_id', +b.vendor_id || null);
   }
 
-  // Line items edit (mam 2026-05-25: "i want edit the po after creation
-  // so that after correct").  Body.items[] = array of { id, quantity,
-  // rate, description, hsn_code }.  Only patches fields that are
-  // present on each row; id is required to match an existing
-  // vendor_po_items row.  Total is auto-recomputed at the end.
-  let itemUpdates = 0;
-  if (Array.isArray(b.items) && b.items.length) {
+  // Line items full edit (mam 2026-05-25: "i want edit the po after
+  // creation so that after correct" + "i need po items edit or some
+  // time delere").  Body.items[] is the FULL desired state of line
+  // items.  Server diffs against existing rows:
+  //   - existing id in payload   →  UPDATE
+  //   - existing id NOT in payload → DELETE (mam removed it)
+  //   - row without id           →  INSERT (mam added new)
+  // Also supports items_to_delete[] for explicit deletions (safer if
+  // mam only wants to delete without re-sending the whole list).
+  let itemUpdates = 0, itemDeletes = 0, itemInserts = 0;
+  const hasItemsPayload = Array.isArray(b.items) || Array.isArray(b.items_to_delete);
+  if (hasItemsPayload) {
     // Block line-item edits when bills exist — they invalidate the bill
     // amount + GST tracking.  Mam should cancel the bill first.
     if (billCount > 0) {
@@ -1564,6 +1569,10 @@ router.put('/vendor-po/:id', (req, res) => {
     if (dnCount > 0) {
       return res.status(409).json({ error: `Cannot edit line items — ${dnCount} delivery note(s) reference this PO. Cancel them first.` });
     }
+    const existingIds = new Set(db.prepare('SELECT id FROM vendor_po_items WHERE vendor_po_id=?').all(id).map(r => r.id));
+    const incomingIds = new Set((b.items || []).filter(it => it && +it.id).map(it => +it.id));
+    const explicitDeletes = new Set((b.items_to_delete || []).map(x => +x).filter(Boolean));
+
     const updLine = db.prepare(
       `UPDATE vendor_po_items
          SET quantity    = COALESCE(?, quantity),
@@ -1573,10 +1582,18 @@ router.put('/vendor-po/:id', (req, res) => {
              hsn_code    = COALESCE(?, hsn_code)
        WHERE id = ? AND vendor_po_id = ?`
     );
+    const delLine = db.prepare('DELETE FROM vendor_po_items WHERE id = ? AND vendor_po_id = ?');
+    const insLine = db.prepare(
+      `INSERT INTO vendor_po_items (vendor_po_id, indent_item_id, quantity, rate, amount, description, hsn_code)
+       VALUES (?, NULL, ?, ?, ?, ?, ?)`
+    );
+
     const tx = db.transaction(() => {
-      for (const it of b.items) {
+      // 1. UPDATE existing rows with ID in payload
+      for (const it of (b.items || [])) {
         const itemId = +it.id;
-        if (!itemId) continue;
+        if (!itemId) continue;  // new row, handled below
+        if (!existingIds.has(itemId)) continue;  // not ours, skip
         const qty = it.quantity !== undefined && it.quantity !== null && it.quantity !== '' ? +it.quantity : null;
         const rate = it.rate !== undefined && it.rate !== null && it.rate !== '' ? +it.rate : null;
         const amount = qty != null && rate != null ? +(qty * rate).toFixed(2) : null;
@@ -1584,6 +1601,32 @@ router.put('/vendor-po/:id', (req, res) => {
         const hsn = it.hsn_code !== undefined ? String(it.hsn_code || '') : null;
         const r = updLine.run(qty, rate, amount, desc, hsn, itemId, id);
         itemUpdates += r.changes;
+      }
+      // 2. DELETE rows: explicit list + any existing IDs NOT in payload
+      //    (only when b.items was actually sent — protects against
+      //    accidental wipe when caller only sent items_to_delete)
+      const idsToDelete = new Set([...explicitDeletes]);
+      if (Array.isArray(b.items)) {
+        for (const existingId of existingIds) {
+          if (!incomingIds.has(existingId)) idsToDelete.add(existingId);
+        }
+      }
+      for (const delId of idsToDelete) {
+        const r = delLine.run(delId, id);
+        itemDeletes += r.changes;
+      }
+      // 3. INSERT new rows (no id in payload)
+      for (const it of (b.items || [])) {
+        if (it.id) continue;
+        const qty = +it.quantity || 0;
+        const rate = +it.rate || 0;
+        if (qty <= 0 || rate <= 0) continue;  // skip empty rows
+        const amount = +(qty * rate).toFixed(2);
+        const desc = String(it.description || '');
+        const hsn = String(it.hsn_code || '');
+        if (!desc.trim()) continue;  // skip nameless rows
+        const r = insLine.run(id, qty, rate, amount, desc, hsn);
+        if (r.lastInsertRowid) itemInserts += 1;
       }
       // Auto-recompute total_amount = sum(line amounts) × 1.18 (GST).
       // Skips if caller explicitly set total_amount above (avoid double-set).
@@ -1598,9 +1641,16 @@ router.put('/vendor-po/:id', (req, res) => {
     catch (err) { return res.status(500).json({ error: 'Line items update failed: ' + err.message }); }
   }
 
-  if (sets.length === 0 && itemUpdates === 0) return res.status(400).json({ error: 'No fields to update' });
+  const anyItemChange = itemUpdates + itemDeletes + itemInserts;
+  if (sets.length === 0 && anyItemChange === 0) return res.status(400).json({ error: 'No fields to update' });
   if (sets.length > 0) db.prepare(`UPDATE vendor_pos SET ${sets.join(', ')} WHERE id=?`).run(...params, id);
-  res.json({ message: 'Updated', header_changed: sets.length, items_changed: itemUpdates });
+  res.json({
+    message: 'Updated',
+    header_changed: sets.length,
+    items_updated: itemUpdates,
+    items_deleted: itemDeletes,
+    items_inserted: itemInserts,
+  });
 });
 
 // GET single Vendor PO with its line items — used by the Edit PO modal
